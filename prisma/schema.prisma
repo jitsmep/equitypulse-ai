@@ -1,0 +1,60 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model AnalysisReport {
+  id                 String   @id @default(cuid())
+  ticker             String   @unique
+  companyName        String
+  exchange           String?
+  currency           String?
+  currentPrice       Float?
+  priceChangePercent Float?
+  sector             String?
+  industry           String?
+
+  // Normalized fundamental metrics
+  peRatio            Float?
+  forwardPe          Float?
+  roe                Float?
+  debtToEquity       Float?
+  revenueGrowth      Float?
+  operatingMargin    Float?
+  freeCashFlow       Float?
+  marketCap          Float?
+
+  // Hybrid deterministic + AI analytical outputs
+  marketBias         String
+  biasConfidence     Int
+  fundamentalScore   Int
+  sentimentScore     Int
+  futureProofScore   Int
+  futureProofVerdict String
+  executiveSummary   String
+
+  // Structured JSON arrays & metadata
+  headlineSentiments Json
+  tailwinds          Json
+  risks              Json
+  rawSnapshot        Json?
+
+  analyzedAt         DateTime @default(now())
+  expiresAt          DateTime
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([ticker, expiresAt])
+}
+
+model WatchlistItem {
+  id          String   @id @default(cuid())
+  ticker      String   @unique
+  companyName String
+  sector      String?
+  addedAt     DateTime @default(now())
+}
