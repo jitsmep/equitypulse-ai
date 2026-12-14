@@ -5,16 +5,18 @@ import {
   ArrowUpRight,
   Bookmark,
   BookmarkCheck,
+  Calculator,
   Database,
+  FileDown,
+  Minus,
   RefreshCw,
   ShieldAlert,
   Sparkles,
   TrendingDown,
   TrendingUp,
-  Minus,
 } from "lucide-react";
 import type { EquityAnalysisResult, MarketBias } from "@/types/analysis";
-import { FutureProofGauge } from "./FutureProofGauge";
+import { CompositeSignalPanel, FutureProofGauge } from "./FutureProofGauge";
 
 interface HeroVerdictBannerProps {
   data: EquityAnalysisResult;
@@ -22,6 +24,8 @@ interface HeroVerdictBannerProps {
   isWatchlisted: boolean;
   onRefresh: () => void;
   onToggleWatchlist: () => void;
+  onOpenAudit: () => void;
+  onExportPdf: () => void;
 }
 
 function formatPrice(value: number | null, currency: string | null): string {
@@ -54,36 +58,47 @@ function formatMarketCap(value: number | null, currency: string | null): string 
   return `${symbol}${(value / 1e6).toFixed(1)}M`;
 }
 
-const BIAS_STYLE: Record<
+function formatExchangeLabel(exchange: string | null, ticker: string): string {
+  if (ticker.endsWith(".NS")) return "NSE";
+  if (ticker.endsWith(".BO")) return "BSE";
+  if (!exchange) return "EQUITY";
+  if (exchange.toLowerCase().includes("nasdaq")) return "NASDAQ";
+  if (exchange.toLowerCase().includes("nyse")) return "NYSE";
+  return exchange.toUpperCase();
+}
+
+const BIAS_CONFIG: Record<
   MarketBias,
   {
     label: string;
-    subtitle: string;
-    containerClass: string;
+    pillClass: string;
     barClass: string;
+    glowClass: string;
     icon: typeof TrendingUp;
   }
 > = {
   BUY_SIDE: {
-    label: "BUY-SIDE BIAS",
-    subtitle: "Accumulation Regime",
-    containerClass:
-      "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
-    barClass: "bg-emerald-500",
+    label: "BUY-SIDE ACCUMULATION",
+    pillClass:
+      "border-emerald-600/25 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300",
+    barClass: "bg-emerald-600 dark:bg-emerald-400",
+    glowClass: "dark:bg-emerald-500/10",
     icon: TrendingUp,
   },
   SELL_SIDE: {
-    label: "SELL-SIDE BIAS",
-    subtitle: "Distribution Regime",
-    containerClass: "border-rose-500/40 bg-rose-500/10 text-rose-300",
-    barClass: "bg-rose-500",
+    label: "SELL-SIDE DISTRIBUTION",
+    pillClass:
+      "border-red-600/25 bg-red-50 text-red-800 dark:border-rose-500/35 dark:bg-rose-500/15 dark:text-rose-300",
+    barClass: "bg-red-600 dark:bg-rose-400",
+    glowClass: "dark:bg-rose-500/10",
     icon: TrendingDown,
   },
   NEUTRAL: {
-    label: "NEUTRAL BIAS",
-    subtitle: "Balanced / Range-Bound",
-    containerClass: "border-amber-500/40 bg-amber-500/10 text-amber-300",
-    barClass: "bg-amber-400",
+    label: "NEUTRAL POSITIONING",
+    pillClass:
+      "border-amber-600/25 bg-amber-50 text-amber-800 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-300",
+    barClass: "bg-amber-500 dark:bg-amber-400",
+    glowClass: "dark:bg-amber-500/10",
     icon: Minus,
   },
 };
@@ -94,123 +109,146 @@ export function HeroVerdictBanner({
   isWatchlisted,
   onRefresh,
   onToggleWatchlist,
+  onOpenAudit,
+  onExportPdf,
 }: HeroVerdictBannerProps) {
-  const bias = BIAS_STYLE[data.marketBias];
+  const bias = BIAS_CONFIG[data.marketBias];
   const BiasIcon = bias.icon;
   const priceUp = (data.priceChangePercent ?? 0) >= 0;
+  const exchangeLabel = formatExchangeLabel(data.exchange, data.ticker);
 
   return (
-    <section className="relative overflow-hidden rounded-2xl border border-slate-800/90 bg-gradient-to-br from-slate-900/90 via-slate-900/75 to-slate-950/95 p-6 shadow-2xl">
-      {/* Subtle top-right glow matching bias */}
-      <div
-        className={`pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full blur-3xl opacity-20 ${
-          data.marketBias === "BUY_SIDE"
-            ? "bg-emerald-500"
-            : data.marketBias === "SELL_SIDE"
-              ? "bg-rose-500"
-              : "bg-amber-500"
-        }`}
-      />
+    <section
+      className="animate-fade-up grid grid-cols-1 gap-4 lg:grid-cols-12"
+      style={{ animationDelay: "40ms" }}
+    >
+      {/* Bento Card 1 (Left, 5 cols): Company & Market Bias Card */}
+      <div className="card-editorial relative flex flex-col justify-between overflow-hidden rounded-2xl p-6 lg:col-span-5">
+        {/* Ambient radial spotlight behind hero card in dark mode */}
+        <div
+          className={`pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full blur-3xl opacity-0 transition-opacity dark:opacity-100 ${bias.glowClass}`}
+        />
 
-      {/* Top meta toolbar */}
-      <div className="relative mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2.5 py-1 font-mono text-xs font-semibold text-slate-200">
-            {data.ticker}
-          </span>
-          {data.exchange && (
-            <span className="rounded-md bg-slate-800/50 px-2 py-1 text-xs text-slate-400">
-              {data.exchange}
+        {/* Top Badges & Controls */}
+        <div className="relative flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#0F172A] dark:border-white/10 dark:bg-zinc-800 dark:text-zinc-200">
+              {data.ticker}
             </span>
-          )}
-          {data.sector && (
-            <span className="rounded-full border border-sky-500/25 bg-sky-500/10 px-2.5 py-0.5 text-xs font-medium text-sky-300">
-              {data.sector}
+            <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-slate-600 dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-400">
+              {exchangeLabel}
             </span>
-          )}
-          {data.cached ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-800/60 px-2.5 py-0.5 text-[11px] text-slate-300">
-              <Database className="h-3 w-3 text-sky-400" />
-              Cached (6h TTL)
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] text-emerald-300">
-              <Sparkles className="h-3 w-3" />
-              Live Snapshot
-            </span>
-          )}
-          {data.analysisMode === "DETERMINISTIC_FALLBACK" && (
-            <span
-              title="Set GEMINI_API_KEY in .env to enable Gemini AI reasoning"
-              className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] text-amber-300"
-            >
-              <ShieldAlert className="h-3 w-3" />
-              Deterministic Mode
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onToggleWatchlist}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-              isWatchlisted
-                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                : "border-slate-700 bg-slate-800/70 text-slate-300 hover:border-slate-600 hover:text-white"
-            }`}
-          >
-            {isWatchlisted ? (
-              <>
-                <BookmarkCheck className="h-3.5 w-3.5" />
-                Watchlisted
-              </>
+            {data.cached ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-400">
+                <Database className="h-2.5 w-2.5 text-sky-600 dark:text-sky-400" />
+                Cached 6h
+              </span>
             ) : (
-              <>
-                <Bookmark className="h-3.5 w-3.5" />
-                Watchlist
-              </>
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-600/20 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300">
+                <Sparkles className="h-2.5 w-2.5" />
+                Live
+              </span>
             )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={isRefreshing}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
-            />
-            {isRefreshing ? "Refreshing..." : "Refresh"}
-          </button>
-        </div>
-      </div>
-
-      {/* Main 3-column Hero Grid */}
-      <div className="relative grid gap-6 lg:grid-cols-12 lg:items-center">
-        {/* Left: Company & Price */}
-        <div className="space-y-3 lg:col-span-5">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
-              {data.companyName}
-            </h1>
-            {data.industry && (
-              <p className="mt-0.5 text-xs text-slate-400">{data.industry}</p>
+            {data.analysisMode === "AI_HYBRID" ? (
+              <span
+                title="Live Gemini AI + deterministic fundamental scoring active"
+                className="inline-flex items-center gap-1 rounded-full border border-indigo-600/20 bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300"
+              >
+                AI_HYBRID
+              </span>
+            ) : (
+              <span
+                title="Set GEMINI_API_KEY in .env to enable Gemini AI reasoning"
+                className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-700 dark:bg-amber-500/10 dark:text-amber-300"
+              >
+                <ShieldAlert className="h-2.5 w-2.5" />
+                DETERMINISTIC_FALLBACK
+              </span>
             )}
           </div>
 
-          <div className="flex flex-wrap items-baseline gap-3">
-            <span className="font-mono text-3xl font-bold text-white sm:text-4xl">
+          <div className="no-print flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenAudit}
+              title="Audit sector weights and scoring equations"
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:text-[#0F172A] dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-white/20"
+            >
+              <Calculator className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+              Audit Formula
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleWatchlist}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                isWatchlisted
+                  ? "border-emerald-600/30 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300"
+                  : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-[#0F172A] dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-white/20"
+              }`}
+            >
+              {isWatchlisted ? (
+                <>
+                  <BookmarkCheck className="h-3 w-3" />
+                  Saved
+                </>
+              ) : (
+                <>
+                  <Bookmark className="h-3 w-3" />
+                  Save
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onExportPdf}
+              title="Export A4 PDF Research Brief"
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:text-[#0F172A] dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-white/20"
+            >
+              <FileDown className="h-3 w-3" />
+              Export PDF
+            </button>
+
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={isRefreshing}
+              title="Force live refresh (bypass 6-hour cache)"
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:text-[#0F172A] disabled:opacity-50 dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-white/20"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${isRefreshing ? "animate-spin" : ""}`}
+              />
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {/* Company Title & Live Tabular Price */}
+        <div className="relative my-5 space-y-2.5">
+          <div>
+            <h1 className="font-display text-2xl font-bold text-[#0F172A] sm:text-[26px] dark:text-zinc-100">
+              {data.companyName}
+            </h1>
+            {(data.sector || data.industry) && (
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
+                {[data.sector, data.industry].filter(Boolean).join(" • ")}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-baseline gap-3 pt-1">
+            <span className="font-mono text-3xl font-bold tabular-nums tracking-tight text-[#0F172A] sm:text-4xl dark:text-white">
               {formatPrice(data.currentPrice, data.currency)}
             </span>
 
             {data.priceChangePercent !== null && (
               <span
-                className={`inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 font-mono text-xs font-semibold ${
+                className={`inline-flex items-center gap-0.5 rounded-full px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
                   priceUp
-                    ? "bg-emerald-500/15 text-emerald-300"
-                    : "bg-rose-500/15 text-rose-300"
+                    ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                    : "bg-red-50 text-red-700 dark:bg-rose-500/15 dark:text-rose-300"
                 }`}
               >
                 {priceUp ? (
@@ -223,17 +261,40 @@ export function HeroVerdictBanner({
               </span>
             )}
           </div>
+        </div>
 
-          <div className="grid grid-cols-3 gap-3 pt-1 text-xs">
-            <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 px-3 py-2">
-              <div className="text-[11px] text-slate-400">Market Cap</div>
-              <div className="mt-0.5 font-mono font-semibold text-slate-200">
+        {/* Tactile Bias Pill + Animated Confidence Bar */}
+        <div className="relative space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/80 p-4 dark:border-white/10 dark:bg-zinc-900/60">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span
+              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold tracking-wide ${bias.pillClass}`}
+            >
+              <BiasIcon className="h-3.5 w-3.5" />
+              {bias.label}
+            </span>
+
+            <span className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-zinc-300">
+              {data.biasConfidence}% Confidence
+            </span>
+          </div>
+
+          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800">
+            <div
+              className={`h-full rounded-full transition-all duration-700 ease-out ${bias.barClass}`}
+              style={{ width: `${data.biasConfidence}%` }}
+            />
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 pt-1 text-[11px]">
+            <div>
+              <span className="text-slate-400 dark:text-zinc-500">Mkt Cap</span>
+              <div className="font-mono font-semibold tabular-nums text-slate-700 dark:text-zinc-200">
                 {formatMarketCap(data.marketCap, data.currency)}
               </div>
             </div>
-            <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 px-3 py-2">
-              <div className="text-[11px] text-slate-400">52W Range</div>
-              <div className="mt-0.5 font-mono font-semibold text-slate-200">
+            <div>
+              <span className="text-slate-400 dark:text-zinc-500">52W Range</span>
+              <div className="font-mono font-semibold tabular-nums text-slate-700 dark:text-zinc-200">
                 {data.fiftyTwoWeekLow !== null && data.fiftyTwoWeekHigh !== null
                   ? `${Math.round(data.fiftyTwoWeekLow)}–${Math.round(
                       data.fiftyTwoWeekHigh
@@ -241,96 +302,32 @@ export function HeroVerdictBanner({
                   : "N/A"}
               </div>
             </div>
-            <div className="rounded-lg border border-slate-800/80 bg-slate-950/50 px-3 py-2">
-              <div className="text-[11px] text-slate-400">Mean Target</div>
-              <div className="mt-0.5 font-mono font-semibold text-slate-200">
+            <div>
+              <span className="text-slate-400 dark:text-zinc-500">Target</span>
+              <div className="font-mono font-semibold tabular-nums text-slate-700 dark:text-zinc-200">
                 {formatPrice(data.analystTargetPrice, data.currency)}
               </div>
             </div>
           </div>
         </div>
+      </div>
 
-        {/* Center: Market Bias Badge + Confidence + Core Scores */}
-        <div className="space-y-4 rounded-xl border border-slate-800/80 bg-slate-950/50 p-5 lg:col-span-4">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Institutional Positioning
-            </span>
-            <span className="font-mono text-xs text-slate-400">
-              {new Date(data.analyzedAt).toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            </span>
-          </div>
+      {/* Bento Card 2 (Center, 3 cols): Future-Proof Demand Radial Ring */}
+      <div className="lg:col-span-3">
+        <FutureProofGauge
+          score={data.futureProofScore}
+          verdict={data.futureProofVerdict}
+        />
+      </div>
 
-          <div
-            className={`flex items-center justify-between rounded-xl border px-4 py-3 ${bias.containerClass}`}
-          >
-            <div className="flex items-center gap-3">
-              <div className="rounded-lg bg-slate-950/40 p-2">
-                <BiasIcon className="h-5 w-5" />
-              </div>
-              <div>
-                <div className="text-base font-bold tracking-wide">
-                  {bias.label}
-                </div>
-                <div className="text-xs opacity-80">{bias.subtitle}</div>
-              </div>
-            </div>
-          </div>
-
-          {/* Confidence Meter */}
-          <div>
-            <div className="mb-1.5 flex items-center justify-between text-xs">
-              <span className="text-slate-400">Bias Confidence Meter</span>
-              <span className="font-mono font-semibold text-slate-200">
-                {data.biasConfidence}%
-              </span>
-            </div>
-            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
-              <div
-                className={`h-full rounded-full transition-all duration-500 ${bias.barClass}`}
-                style={{ width: `${data.biasConfidence}%` }}
-              />
-            </div>
-          </div>
-
-          {/* Fundamental vs Sentiment Quick Pills */}
-          <div className="grid grid-cols-2 gap-3 pt-1">
-            <div className="rounded-lg bg-slate-900/80 px-3 py-2">
-              <div className="text-[11px] text-slate-400">Fundamental Score</div>
-              <div className="font-mono text-lg font-bold text-sky-300">
-                {data.fundamentalScore}
-                <span className="text-xs font-normal text-slate-500">/100</span>
-              </div>
-            </div>
-            <div className="rounded-lg bg-slate-900/80 px-3 py-2">
-              <div className="text-[11px] text-slate-400">News Sentiment</div>
-              <div
-                className={`font-mono text-lg font-bold ${
-                  data.sentimentScore > 10
-                    ? "text-emerald-300"
-                    : data.sentimentScore < -10
-                      ? "text-rose-300"
-                      : "text-amber-300"
-                }`}
-              >
-                {data.sentimentScore > 0 ? "+" : ""}
-                {data.sentimentScore}
-                <span className="text-xs font-normal text-slate-500"> pts</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right: Future-Proof Gauge */}
-        <div className="lg:col-span-3">
-          <FutureProofGauge
-            score={data.futureProofScore}
-            verdict={data.futureProofVerdict}
-          />
-        </div>
+      {/* Bento Card 3 (Right, 4 cols): Composite Signal Breakdown */}
+      <div className="lg:col-span-4">
+        <CompositeSignalPanel
+          fundamentalScore={data.fundamentalScore}
+          sentimentScore={data.sentimentScore}
+          futureProofScore={data.futureProofScore}
+          biasConfidence={data.biasConfidence}
+        />
       </div>
     </section>
   );

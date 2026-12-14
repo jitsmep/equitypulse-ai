@@ -2,6 +2,7 @@ import { GoogleGenerativeAI } from "@google/generative-ai";
 import type {
   AiAnalysisOutput,
   FundamentalKpiEvaluation,
+  FutureProofPillars,
   FutureProofVerdict,
   HeadlineItem,
   HeadlinePolarity,
@@ -9,10 +10,67 @@ import type {
   MarketBias,
   MetricHealthStatus,
   NormalizedFundamentals,
+  SectorProfile,
 } from "@/types/analysis";
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+/**
+ * Unit sanity check: Yahoo Finance ratios (roe, revenueGrowth, operatingMargin)
+ * are decimals (0.24 = 24%). Guard against already-percentage values without double-multiplying.
+ */
+function toPercentageDisplay(ratio: number): number {
+  if (Math.abs(ratio) > 5) {
+    return ratio;
+  }
+  return ratio * 100;
+}
+
+export function classifySectorProfile(
+  sector: string | null,
+  industry: string | null
+): { profile: SectorProfile; label: string } {
+  const combined = `${sector ?? ""} ${industry ?? ""}`.toLowerCase();
+
+  if (
+    /financial|bank|insurance|credit|capital markets|asset management|lending|nbfc/.test(
+      combined
+    )
+  ) {
+    return {
+      profile: "FINANCIAL_SERVICES",
+      label: sector || "Financial Services",
+    };
+  }
+
+  if (
+    /technology|software|semiconductor|internet|it services|cloud|cyber|electronic|ai|computer/.test(
+      combined
+    )
+  ) {
+    return {
+      profile: "TECHNOLOGY",
+      label: sector || "Technology & Software",
+    };
+  }
+
+  if (
+    /energy|oil|gas|industrial|auto|automotive|materials|utilities|manufacturing|metals|mining|telecom|infrastructure|aerospace/.test(
+      combined
+    )
+  ) {
+    return {
+      profile: "CAPITAL_INTENSIVE",
+      label: sector || "Capital-Intensive / Industrials",
+    };
+  }
+
+  return {
+    profile: "GENERAL",
+    label: sector || "General Equities",
+  };
 }
 
 export function formatCurrencyCompact(
@@ -20,7 +78,14 @@ export function formatCurrencyCompact(
   currency: string | null
 ): string {
   if (value === null || !Number.isFinite(value)) return "N/A";
-  const symbol = currency === "INR" ? "₹" : currency === "EUR" ? "€" : currency === "GBP" ? "£" : "$";
+  const symbol =
+    currency === "INR"
+      ? "₹"
+      : currency === "EUR"
+        ? "€"
+        : currency === "GBP"
+          ? "£"
+          : "$";
   const abs = Math.abs(value);
   const sign = value < 0 ? "-" : "";
 
@@ -40,11 +105,60 @@ export function formatCurrencyCompact(
   return `${sign}${symbol}${abs.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 }
 
+const SECTOR_WEIGHTS: Record<
+  SectorProfile,
+  Record<FundamentalKpiEvaluation["key"], number>
+> = {
+  FINANCIAL_SERVICES: {
+    revenueGrowth: 0.25,
+    roe: 0.30,
+    debtToEquity: 0, // Excluded: banks operate on leverage
+    operatingMargin: 0.25,
+    peRatio: 0.20,
+    freeCashFlow: 0, // Often N/A or non-standard for banks
+  },
+  TECHNOLOGY: {
+    revenueGrowth: 0.20,
+    roe: 0.20,
+    debtToEquity: 0.12,
+    operatingMargin: 0.20,
+    peRatio: 0.13,
+    freeCashFlow: 0.15,
+  },
+  CAPITAL_INTENSIVE: {
+    revenueGrowth: 0.16,
+    roe: 0.16,
+    debtToEquity: 0.14,
+    operatingMargin: 0.20,
+    peRatio: 0.12,
+    freeCashFlow: 0.22,
+  },
+  GENERAL: {
+    revenueGrowth: 0.18,
+    roe: 0.18,
+    debtToEquity: 0.16,
+    operatingMargin: 0.18,
+    peRatio: 0.14,
+    freeCashFlow: 0.16,
+  },
+};
+
 export function evaluateFundamentalKpis(
   fundamentals: NormalizedFundamentals
-): { kpis: FundamentalKpiEvaluation[]; deterministicScore: number } {
+): {
+  kpis: FundamentalKpiEvaluation[];
+  deterministicScore: number;
+  sectorProfile: SectorProfile;
+  sectorBenchmarkLabel: string;
+  verifiedMetricsCount: number;
+  totalMetricsCount: number;
+} {
+  const { profile, label } = classifySectorProfile(
+    fundamentals.sector,
+    fundamentals.industry
+  );
+  const baseWeights = SECTOR_WEIGHTS[profile];
   const kpis: FundamentalKpiEvaluation[] = [];
-  const points: number[] = [];
 
   // 1. Revenue Growth
   if (fundamentals.revenueGrowth === null) {
@@ -55,11 +169,13 @@ export function evaluateFundamentalKpis(
       rawValue: null,
       status: "UNAVAILABLE",
       benchmarkNote: "Top-line YoY growth unavailable",
+      baseWeight: baseWeights.revenueGrowth,
+      metricScore: null,
     });
   } else {
-    const pct = fundamentals.revenueGrowth * 100;
+    const pct = toPercentageDisplay(fundamentals.revenueGrowth);
     let status: MetricHealthStatus = "MODERATE";
-    let score = 60;
+    let score = 62;
     if (pct >= 12) {
       status = "HEALTHY";
       score = 90;
@@ -67,10 +183,12 @@ export function evaluateFundamentalKpis(
       status = "WEAK";
       score = 32;
     }
-    points.push(score);
     kpis.push({
       key: "revenueGrowth",
-      label: "Revenue Growth",
+      label:
+        profile === "FINANCIAL_SERVICES"
+          ? "Revenue / Interest Growth"
+          : "Revenue Growth",
       formattedValue: `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`,
       rawValue: fundamentals.revenueGrowth,
       status,
@@ -80,10 +198,12 @@ export function evaluateFundamentalKpis(
           : status === "MODERATE"
             ? "Steady growth (3%–12% YoY)"
             : "Muted or contracting revenue (<3%)",
+      baseWeight: baseWeights.revenueGrowth,
+      metricScore: score,
     });
   }
 
-  // 2. Return on Equity (ROE)
+  // 2. Return on Equity (ROE) — Tech enforces >18% healthy
   if (fundamentals.roe === null) {
     kpis.push({
       key: "roe",
@@ -92,19 +212,22 @@ export function evaluateFundamentalKpis(
       rawValue: null,
       status: "UNAVAILABLE",
       benchmarkNote: "ROE data unavailable for ticker",
+      baseWeight: baseWeights.roe,
+      metricScore: null,
     });
   } else {
-    const pct = fundamentals.roe * 100;
+    const pct = toPercentageDisplay(fundamentals.roe);
+    const healthyMin = profile === "TECHNOLOGY" ? 18 : 15;
+    const moderateMin = profile === "TECHNOLOGY" ? 10 : 8;
     let status: MetricHealthStatus = "MODERATE";
     let score = 62;
-    if (pct >= 15) {
+    if (pct >= healthyMin) {
       status = "HEALTHY";
       score = 92;
-    } else if (pct < 8) {
+    } else if (pct < moderateMin) {
       status = "WEAK";
       score = 30;
     }
-    points.push(score);
     kpis.push({
       key: "roe",
       label: "Return on Equity",
@@ -113,15 +236,29 @@ export function evaluateFundamentalKpis(
       status,
       benchmarkNote:
         status === "HEALTHY"
-          ? "High capital efficiency (>=15%)"
+          ? `High capital efficiency (>=${healthyMin}%)`
           : status === "MODERATE"
-            ? "Acceptable equity return (8%–15%)"
-            : "Low capital return (<8%)",
+            ? `Acceptable equity return (${moderateMin}%–${healthyMin}%)`
+            : `Low capital return (<${moderateMin}%)`,
+      baseWeight: baseWeights.roe,
+      metricScore: score,
     });
   }
 
-  // 3. Debt-to-Equity
-  if (fundamentals.debtToEquity === null) {
+  // 3. Debt-to-Equity — Financial Services excluded from penalty; Capital-Intensive allows up to 1.2x
+  if (profile === "FINANCIAL_SERVICES") {
+    const ratio = fundamentals.debtToEquity;
+    kpis.push({
+      key: "debtToEquity",
+      label: "Debt / Equity",
+      formattedValue: ratio !== null ? `${ratio.toFixed(2)}x` : "N/A",
+      rawValue: ratio,
+      status: ratio !== null ? "MODERATE" : "UNAVAILABLE",
+      benchmarkNote: "Excluded for banks (deposit/leverage model)",
+      baseWeight: 0,
+      metricScore: null,
+    });
+  } else if (fundamentals.debtToEquity === null) {
     kpis.push({
       key: "debtToEquity",
       label: "Debt / Equity",
@@ -129,19 +266,22 @@ export function evaluateFundamentalKpis(
       rawValue: null,
       status: "UNAVAILABLE",
       benchmarkNote: "Balance-sheet leverage not reported",
+      baseWeight: baseWeights.debtToEquity,
+      metricScore: null,
     });
   } else {
     const ratio = fundamentals.debtToEquity;
+    const healthyMax = profile === "CAPITAL_INTENSIVE" ? 1.2 : 0.8;
+    const moderateMax = profile === "CAPITAL_INTENSIVE" ? 2.2 : 1.8;
     let status: MetricHealthStatus = "MODERATE";
     let score = 62;
-    if (ratio <= 0.8) {
+    if (ratio <= healthyMax) {
       status = "HEALTHY";
       score = 90;
-    } else if (ratio > 1.8) {
+    } else if (ratio > moderateMax) {
       status = "WEAK";
       score = 30;
     }
-    points.push(score);
     kpis.push({
       key: "debtToEquity",
       label: "Debt / Equity",
@@ -150,51 +290,69 @@ export function evaluateFundamentalKpis(
       status,
       benchmarkNote:
         status === "HEALTHY"
-          ? "Conservative leverage (<=0.80x)"
+          ? `Conservative leverage (<=${healthyMax.toFixed(2)}x)`
           : status === "MODERATE"
-            ? "Manageable debt load (0.80x–1.80x)"
-            : "Elevated leverage (>1.80x)",
+            ? `Manageable debt (${healthyMax.toFixed(2)}x–${moderateMax.toFixed(2)}x)`
+            : `Elevated leverage (>${moderateMax.toFixed(2)}x)`,
+      baseWeight: baseWeights.debtToEquity,
+      metricScore: score,
     });
   }
 
-  // 4. Operating Margin
-  if (fundamentals.operatingMargin === null) {
+  // 4. Operating Margin (or Net Profit Margin fallback for Financial Services)
+  const effectiveMargin =
+    profile === "FINANCIAL_SERVICES"
+      ? fundamentals.operatingMargin ?? fundamentals.profitMargin ?? null
+      : fundamentals.operatingMargin;
+
+  if (effectiveMargin === null) {
     kpis.push({
       key: "operatingMargin",
-      label: "Operating Margin",
+      label:
+        profile === "FINANCIAL_SERVICES"
+          ? "Net / Operating Margin"
+          : "Operating Margin",
       formattedValue: "N/A",
       rawValue: null,
       status: "UNAVAILABLE",
-      benchmarkNote: "Operating profitability unavailable",
+      benchmarkNote: "Margin data unavailable",
+      baseWeight: baseWeights.operatingMargin,
+      metricScore: null,
     });
   } else {
-    const pct = fundamentals.operatingMargin * 100;
+    const pct = toPercentageDisplay(effectiveMargin);
+    const healthyMin = profile === "TECHNOLOGY" ? 20 : 18;
+    const moderateMin = profile === "TECHNOLOGY" ? 10 : 8;
     let status: MetricHealthStatus = "MODERATE";
     let score = 62;
-    if (pct >= 18) {
+    if (pct >= healthyMin) {
       status = "HEALTHY";
       score = 90;
-    } else if (pct < 8) {
+    } else if (pct < moderateMin) {
       status = "WEAK";
       score = 30;
     }
-    points.push(score);
     kpis.push({
       key: "operatingMargin",
-      label: "Operating Margin",
+      label:
+        profile === "FINANCIAL_SERVICES" && fundamentals.operatingMargin === null
+          ? "Net Profit Margin"
+          : "Operating Margin",
       formattedValue: `${pct.toFixed(1)}%`,
-      rawValue: fundamentals.operatingMargin,
+      rawValue: effectiveMargin,
       status,
       benchmarkNote:
         status === "HEALTHY"
-          ? "Strong pricing power (>=18%)"
+          ? `Strong pricing power (>=${healthyMin}%)`
           : status === "MODERATE"
-            ? "Balanced operating margin (8%–18%)"
-            : "Compressed operating margin (<8%)",
+            ? `Balanced margin (${moderateMin}%–${healthyMin}%)`
+            : `Compressed margin (<${moderateMin}%)`,
+      baseWeight: baseWeights.operatingMargin,
+      metricScore: score,
     });
   }
 
-  // 5. Trailing P/E
+  // 5. Trailing P/E — Tech allows up to 35x moderate when Revenue Growth > 12%
   if (fundamentals.peRatio === null) {
     kpis.push({
       key: "peRatio",
@@ -203,19 +361,39 @@ export function evaluateFundamentalKpis(
       rawValue: null,
       status: "UNAVAILABLE",
       benchmarkNote: "Earnings multiple unavailable",
+      baseWeight: baseWeights.peRatio,
+      metricScore: null,
     });
   } else {
     const pe = fundamentals.peRatio;
+    const revPct =
+      fundamentals.revenueGrowth !== null
+        ? toPercentageDisplay(fundamentals.revenueGrowth)
+        : 0;
+    const isHighGrowthTech = profile === "TECHNOLOGY" && revPct > 12;
+    const healthyMax = isHighGrowthTech ? 30 : 28;
+    const moderateMax = isHighGrowthTech ? 45 : 40;
+
     let status: MetricHealthStatus = "MODERATE";
-    let score = 62;
-    if (pe > 0 && pe <= 28) {
+    let score = 64;
+    if (pe > 0 && pe <= healthyMax) {
       status = "HEALTHY";
-      score = 84;
-    } else if (pe <= 0 || pe > 45) {
+      score = 86;
+    } else if (pe <= 0 || pe > moderateMax) {
       status = "WEAK";
       score = 36;
+    } else if (isHighGrowthTech && pe <= 35) {
+      status = "MODERATE";
+      score = 72;
     }
-    points.push(score);
+
+    const pbNote =
+      profile === "FINANCIAL_SERVICES" &&
+      fundamentals.priceToBook !== null &&
+      fundamentals.priceToBook !== undefined
+        ? ` • P/B: ${fundamentals.priceToBook.toFixed(2)}x`
+        : "";
+
     kpis.push({
       key: "peRatio",
       label: "Trailing P/E",
@@ -224,12 +402,14 @@ export function evaluateFundamentalKpis(
       status,
       benchmarkNote:
         fundamentals.forwardPe !== null
-          ? `Fwd P/E: ${fundamentals.forwardPe.toFixed(1)}x`
+          ? `Fwd P/E: ${fundamentals.forwardPe.toFixed(1)}x${pbNote}`
           : status === "HEALTHY"
-            ? "Reasonable valuation multiple"
+            ? `Reasonable multiple (<=${healthyMax}x)${pbNote}`
             : status === "MODERATE"
-              ? "Growth premium priced in"
-              : "Rich or negative earnings multiple",
+              ? `Growth premium priced in${pbNote}`
+              : `Rich or negative earnings multiple${pbNote}`,
+      baseWeight: baseWeights.peRatio,
+      metricScore: score,
     });
   }
 
@@ -241,12 +421,16 @@ export function evaluateFundamentalKpis(
       formattedValue: "N/A",
       rawValue: null,
       status: "UNAVAILABLE",
-      benchmarkNote: "Cash flow statement field missing",
+      benchmarkNote:
+        profile === "FINANCIAL_SERVICES"
+          ? "Standard FCF N/A for banks"
+          : "Cash flow statement field missing",
+      baseWeight: baseWeights.freeCashFlow,
+      metricScore: null,
     });
   } else {
     const fcf = fundamentals.freeCashFlow;
     const status: MetricHealthStatus = fcf > 0 ? "HEALTHY" : "WEAK";
-    points.push(fcf > 0 ? 88 : 28);
     kpis.push({
       key: "freeCashFlow",
       label: "Free Cash Flow",
@@ -257,15 +441,51 @@ export function evaluateFundamentalKpis(
         fcf > 0
           ? "Positive internal cash generation"
           : "Negative FCF / cash burn",
+      baseWeight: baseWeights.freeCashFlow,
+      metricScore: fcf > 0 ? 88 : 28,
     });
   }
 
-  const deterministicScore =
-    points.length > 0
-      ? clamp(points.reduce((sum, n) => sum + n, 0) / points.length, 0, 100)
-      : 50;
+  // Dynamic Missing-Data Re-Weighting
+  const totalAvailableWeight = kpis.reduce(
+    (sum, k) =>
+      k.metricScore !== null && k.metricScore !== undefined && (k.baseWeight ?? 0) > 0
+        ? sum + (k.baseWeight ?? 0)
+        : sum,
+    0
+  );
 
-  return { kpis, deterministicScore };
+  let weightedSum = 0;
+  for (const kpi of kpis) {
+    if (
+      kpi.metricScore !== null &&
+      kpi.metricScore !== undefined &&
+      (kpi.baseWeight ?? 0) > 0 &&
+      totalAvailableWeight > 0
+    ) {
+      const normalizedWeight = (kpi.baseWeight ?? 0) / totalAvailableWeight;
+      kpi.appliedWeight = Number(normalizedWeight.toFixed(4));
+      weightedSum += normalizedWeight * kpi.metricScore;
+    } else {
+      kpi.appliedWeight = 0;
+    }
+  }
+
+  const deterministicScore =
+    totalAvailableWeight > 0 ? clamp(weightedSum, 0, 100) : 50;
+
+  const verifiedMetricsCount = kpis.filter(
+    (k) => k.status !== "UNAVAILABLE"
+  ).length;
+
+  return {
+    kpis,
+    deterministicScore,
+    sectorProfile: profile,
+    sectorBenchmarkLabel: label,
+    verifiedMetricsCount,
+    totalMetricsCount: kpis.length,
+  };
 }
 
 const BULLISH_KEYWORDS = [
@@ -344,13 +564,15 @@ function classifyHeadlineDeterministic(item: HeadlineItem): {
   if (bullHits > bearHits) {
     return {
       sentiment: "BULLISH",
-      impactReason: "Positive catalyst or growth-oriented coverage supporting sentiment.",
+      impactReason:
+        "Positive catalyst or growth-oriented coverage supporting sentiment.",
     };
   }
   if (bearHits > bullHits) {
     return {
       sentiment: "BEARISH",
-      impactReason: "Headwind, margin pressure, or regulatory risk flagged in coverage.",
+      impactReason:
+        "Headwind, margin pressure, or regulatory risk flagged in coverage.",
     };
   }
   return {
@@ -359,10 +581,44 @@ function classifyHeadlineDeterministic(item: HeadlineItem): {
   };
 }
 
+export function computeWeightedSentimentScore(
+  sentiments: HeadlineSentiment[],
+  sourceHeadlines: HeadlineItem[]
+): number {
+  if (sentiments.length === 0) return 0;
+  let weightedSum = 0;
+  let totalWeight = 0;
+
+  sentiments.forEach((item, idx) => {
+    const weight = sourceHeadlines[idx]?.recencyWeight ?? 1;
+    const val =
+      item.sentiment === "BULLISH" ? 1 : item.sentiment === "BEARISH" ? -1 : 0;
+    weightedSum += val * weight;
+    totalWeight += weight;
+  });
+
+  if (totalWeight === 0) return 0;
+  return clamp((weightedSum / totalWeight) * 100, -100, 100);
+}
+
+export function computeFutureProofFromPillars(
+  pillars: FutureProofPillars
+): number {
+  return clamp(
+    0.35 * pillars.secularDemandScore +
+      0.25 * pillars.competitiveMoatScore +
+      0.25 * pillars.disruptionResilienceScore +
+      0.15 * pillars.regulatoryHealthScore,
+    0,
+    100
+  );
+}
+
 function buildDeterministicFallback(
   fundamentals: NormalizedFundamentals,
   headlines: HeadlineItem[],
-  deterministicScore: number
+  deterministicScore: number,
+  sectorProfile: SectorProfile
 ): AiAnalysisOutput {
   const headlineSentiments: HeadlineSentiment[] = headlines.map((item) => {
     const { sentiment, impactReason } = classifyHeadlineDeterministic(item);
@@ -376,17 +632,15 @@ function buildDeterministicFallback(
     };
   });
 
-  const bullishCount = headlineSentiments.filter((h) => h.sentiment === "BULLISH").length;
-  const bearishCount = headlineSentiments.filter((h) => h.sentiment === "BEARISH").length;
-  const totalHeadlines = headlineSentiments.length;
+  const sentimentScore = computeWeightedSentimentScore(
+    headlineSentiments,
+    headlines
+  );
 
-  const sentimentScore =
-    totalHeadlines > 0
-      ? clamp(((bullishCount - bearishCount) / totalHeadlines) * 100, -100, 100)
-      : 0;
-
+  // Hybrid equation: 0.60 * Fundamental Score + 0.40 * Normalized Sentiment
+  const normalizedSentiment = (sentimentScore + 100) / 2;
   const compositeScore = clamp(
-    deterministicScore * 0.65 + ((sentimentScore + 100) / 2) * 0.35,
+    0.6 * deterministicScore + 0.4 * normalizedSentiment,
     0,
     100
   );
@@ -395,42 +649,43 @@ function buildDeterministicFallback(
   if (compositeScore >= 60) marketBias = "BUY_SIDE";
   else if (compositeScore <= 44) marketBias = "SELL_SIDE";
 
-  const biasConfidence = clamp(
-    50 + Math.abs(compositeScore - 52) * 1.15,
-    45,
-    92
-  );
+  const biasConfidence = clamp(50 + Math.abs(compositeScore - 52) * 1.15, 45, 92);
 
-  const sectorText = `${fundamentals.sector ?? ""} ${fundamentals.industry ?? ""}`.toLowerCase();
-  let sectorAdjustment = 0;
-  if (
-    sectorText.includes("semiconductor") ||
-    sectorText.includes("software") ||
-    sectorText.includes("technology") ||
-    sectorText.includes("information technology") ||
-    sectorText.includes("healthcare") ||
-    sectorText.includes("energy")
-  ) {
-    sectorAdjustment = 8;
-  }
+  const sectorBonus =
+    sectorProfile === "TECHNOLOGY"
+      ? 6
+      : sectorProfile === "FINANCIAL_SERVICES"
+        ? 4
+        : 0;
 
-  const futureProofScore = clamp(
-    deterministicScore * 0.72 + 22 + sectorAdjustment,
-    20,
-    95
-  );
+  const futureProofPillars: FutureProofPillars = {
+    secularDemandScore: clamp(
+      deterministicScore * 0.65 + normalizedSentiment * 0.25 + 6 + sectorBonus,
+      20,
+      96
+    ),
+    competitiveMoatScore: clamp(deterministicScore * 0.85 + 8, 20, 96),
+    disruptionResilienceScore: clamp(
+      deterministicScore * 0.65 + 18 + sectorBonus,
+      20,
+      95
+    ),
+    regulatoryHealthScore: clamp(normalizedSentiment * 0.5 + 32, 25, 95),
+  };
+
+  const futureProofScore = computeFutureProofFromPillars(futureProofPillars);
 
   let futureProofVerdict: FutureProofVerdict = "MODERATE_ADAPTATION_NEEDED";
-  if (futureProofScore >= 70) {
+  if (futureProofScore >= 75) {
     futureProofVerdict = "HIGHLY_FUTURE_PROOF";
-  } else if (futureProofScore < 45) {
+  } else if (futureProofScore < 50) {
     futureProofVerdict = "HIGH_DISRUPTION_RISK";
   }
 
   const sectorLabel = fundamentals.sector || "core operating";
   const industryLabel = fundamentals.industry || "its industry";
 
-  const executiveSummary = `${fundamentals.companyName} (${fundamentals.ticker}) scores ${deterministicScore}/100 on deterministic fundamental health with a news sentiment polarity of ${sentimentScore >= 0 ? "+" : ""}${sentimentScore}. ${
+  const executiveSummary = `${fundamentals.companyName} (${fundamentals.ticker}) scores ${deterministicScore}/100 on sector-calibrated fundamental health with a recency-weighted news sentiment of ${sentimentScore >= 0 ? "+" : ""}${sentimentScore}. ${
     marketBias === "BUY_SIDE"
       ? "Overall positioning tilts toward Buy-Side Accumulation, supported by balance-sheet resilience and constructive market catalysts."
       : marketBias === "SELL_SIDE"
@@ -441,7 +696,7 @@ function buildDeterministicFallback(
   const tailwinds = [
     `Secular capital allocation and scale advantages across ${industryLabel}.`,
     fundamentals.revenueGrowth !== null && fundamentals.revenueGrowth > 0.08
-      ? `Healthy top-line momentum (+${(fundamentals.revenueGrowth * 100).toFixed(1)}% YoY) reinforcing market-share durability.`
+      ? `Healthy top-line momentum (+${toPercentageDisplay(fundamentals.revenueGrowth).toFixed(1)}% YoY) reinforcing market-share durability.`
       : `Enterprise demand resilience and recurring revenue visibility in ${sectorLabel}.`,
     fundamentals.freeCashFlow !== null && fundamentals.freeCashFlow > 0
       ? `Positive free cash flow generation enabling R&D reinvestment and shareholder returns.`
@@ -452,7 +707,9 @@ function buildDeterministicFallback(
     fundamentals.peRatio !== null && fundamentals.peRatio > 35
       ? `Elevated valuation multiple (${fundamentals.peRatio.toFixed(1)}x trailing P/E) leaves limited margin for earnings misses.`
       : `Macro sensitivity and cyclical demand shifts within ${industryLabel}.`,
-    fundamentals.debtToEquity !== null && fundamentals.debtToEquity > 1.2
+    fundamentals.debtToEquity !== null &&
+    fundamentals.debtToEquity > 1.2 &&
+    sectorProfile !== "FINANCIAL_SERVICES"
       ? `Higher financial leverage (${fundamentals.debtToEquity.toFixed(2)}x D/E) increases sensitivity to interest-rate cycles.`
       : `Competitive intensity and margin pressure from emerging substitutes or pricing wars.`,
     `Regulatory, geopolitical, or supply-chain disruptions impacting near-term execution.`,
@@ -465,6 +722,7 @@ function buildDeterministicFallback(
     sentimentScore,
     futureProofScore,
     futureProofVerdict,
+    futureProofPillars,
     headlineSentiments,
     executiveSummary,
     tailwinds,
@@ -479,19 +737,9 @@ function normalizeMarketBias(raw: unknown): MarketBias {
   return "NEUTRAL";
 }
 
-function normalizeFutureProofVerdict(
-  raw: unknown,
-  score: number
-): FutureProofVerdict {
-  if (
-    raw === "HIGHLY_FUTURE_PROOF" ||
-    raw === "MODERATE_ADAPTATION_NEEDED" ||
-    raw === "HIGH_DISRUPTION_RISK"
-  ) {
-    return raw;
-  }
-  if (score >= 70) return "HIGHLY_FUTURE_PROOF";
-  if (score < 45) return "HIGH_DISRUPTION_RISK";
+function normalizeFutureProofVerdict(score: number): FutureProofVerdict {
+  if (score >= 75) return "HIGHLY_FUTURE_PROOF";
+  if (score < 50) return "HIGH_DISRUPTION_RISK";
   return "MODERATE_ADAPTATION_NEEDED";
 }
 
@@ -506,7 +754,8 @@ export async function runHybridAiAnalysis(
   fundamentals: NormalizedFundamentals,
   headlines: HeadlineItem[],
   kpis: FundamentalKpiEvaluation[],
-  deterministicScore: number
+  deterministicScore: number,
+  sectorProfile: SectorProfile
 ): Promise<{
   analysis: AiAnalysisOutput;
   analysisMode: "AI_HYBRID" | "DETERMINISTIC_FALLBACK";
@@ -522,7 +771,8 @@ export async function runHybridAiAnalysis(
       analysis: buildDeterministicFallback(
         fundamentals,
         headlines,
-        deterministicScore
+        deterministicScore,
+        sectorProfile
       ),
       analysisMode: "DETERMINISTIC_FALLBACK",
     };
@@ -541,19 +791,22 @@ export async function runHybridAiAnalysis(
       title: item.title,
       source: item.source,
       pubDate: item.pubDate,
+      ageHours: item.ageHours,
+      recencyWeight: item.recencyWeight,
+      queryCategory: item.queryCategory,
       link: item.link,
       snippet: item.snippet ?? "",
     }));
 
     const prompt = `You are an institutional equity research analyst and macro sector strategist.
-Analyze the following normalized fundamental metrics, deterministic KPI health baseline, and live Google News headlines for ${fundamentals.companyName} (${fundamentals.ticker}).
+Analyze the following sector-calibrated fundamental metrics, deterministic KPI health baseline, and recency-weighted Google News headlines for ${fundamentals.companyName} (${fundamentals.ticker}).
 
 Company Context:
 - Ticker: ${fundamentals.ticker}
 - Company Name: ${fundamentals.companyName}
 - Exchange: ${fundamentals.exchange ?? "N/A"}
 - Currency: ${fundamentals.currency ?? "USD"}
-- Sector: ${fundamentals.sector ?? "Unknown"}
+- Sector: ${fundamentals.sector ?? "Unknown"} (Profile: ${sectorProfile})
 - Industry: ${fundamentals.industry ?? "Unknown"}
 - Business Summary: ${fundamentals.businessSummary?.slice(0, 700) ?? "Unavailable"}
 
@@ -562,26 +815,28 @@ Normalized Fundamentals:
 - Market Cap: ${fundamentals.marketCap ?? "N/A"}
 - Trailing P/E: ${fundamentals.peRatio ?? "N/A"}
 - Forward P/E: ${fundamentals.forwardPe ?? "N/A"}
-- Return on Equity (ROE): ${fundamentals.roe !== null ? `${(fundamentals.roe * 100).toFixed(2)}%` : "N/A"}
+- Return on Equity (ROE): ${fundamentals.roe !== null ? `${toPercentageDisplay(fundamentals.roe).toFixed(2)}%` : "N/A"}
 - Debt-to-Equity Ratio: ${fundamentals.debtToEquity !== null ? `${fundamentals.debtToEquity.toFixed(2)}x` : "N/A"}
-- Revenue Growth (YoY): ${fundamentals.revenueGrowth !== null ? `${(fundamentals.revenueGrowth * 100).toFixed(2)}%` : "N/A"}
-- Operating Margin: ${fundamentals.operatingMargin !== null ? `${(fundamentals.operatingMargin * 100).toFixed(2)}%` : "N/A"}
+- Revenue Growth (YoY): ${fundamentals.revenueGrowth !== null ? `${toPercentageDisplay(fundamentals.revenueGrowth).toFixed(2)}%` : "N/A"}
+- Operating Margin: ${fundamentals.operatingMargin !== null ? `${toPercentageDisplay(fundamentals.operatingMargin).toFixed(2)}%` : "N/A"}
 - Free Cash Flow: ${fundamentals.freeCashFlow ?? "N/A"}
 - Missing Balance-Sheet/Metric Fields: ${fundamentals.missingFields.length > 0 ? fundamentals.missingFields.join(", ") : "None"}
-- Deterministic KPI Baseline Score: ${deterministicScore}/100
-- KPI Breakdown: ${kpis.map((k) => `${k.label}: ${k.formattedValue} (${k.status})`).join(" | ")}
+- Sector-Calibrated Deterministic Fundamental Score: ${deterministicScore}/100
+- KPI Breakdown: ${kpis.map((k) => `${k.label}: ${k.formattedValue} (${k.status}, weight ${Math.round((k.appliedWeight ?? 0) * 100)}%)`).join(" | ")}
 
-Recent Google News Headlines (${headlineInput.length} items):
+Recent Google News Headlines (${headlineInput.length} items — items with recencyWeight=2 are from the last 7 days and MUST carry 2x sentiment weight):
 ${JSON.stringify(headlineInput, null, 2)}
 
 Return ONLY a valid JSON object with this exact schema:
 {
   "marketBias": "BUY_SIDE" | "SELL_SIDE" | "NEUTRAL",
   "biasConfidence": number (integer 0 to 100),
-  "fundamentalScore": number (integer 0 to 100),
-  "sentimentScore": number (integer -100 to 100),
-  "futureProofScore": number (integer 0 to 100, evaluating long-term secular tailwinds, moat durability, and AI/tech disruption resilience),
-  "futureProofVerdict": "HIGHLY_FUTURE_PROOF" | "MODERATE_ADAPTATION_NEEDED" | "HIGH_DISRUPTION_RISK",
+  "fundamentalScore": number (integer 0 to 100, anchored closely to the sector-calibrated baseline ${deterministicScore}),
+  "sentimentScore": number (integer -100 to 100, weighting recencyWeight=2 headlines twice as heavily as recencyWeight=1 headlines),
+  "secularDemandScore": number (integer 0 to 100: is core product/service demand growing over a 5-10 year horizon?),
+  "competitiveMoatScore": number (integer 0 to 100: pricing power, high ROE, and switching costs evidenced by margins and market position),
+  "disruptionResilienceScore": number (integer 0 to 100: resistance to AI, technological obsolescence, or commodity cyclicality),
+  "regulatoryHealthScore": number (integer 0 to 100: absence of severe antitrust, tariff, or compliance headwinds in recent news),
   "headlineSentiments": [
     {
       "index": number (matching input headline index),
@@ -626,14 +881,14 @@ Return ONLY a valid JSON object with this exact schema:
     const fallback = buildDeterministicFallback(
       fundamentals,
       headlines,
-      deterministicScore
+      deterministicScore,
+      sectorProfile
     );
 
     const aiHeadlinesRaw = Array.isArray(parsed.headlineSentiments)
       ? (parsed.headlineSentiments as Array<Record<string, unknown>>)
       : [];
 
-    // Reconcile headlineSentiments against original RSS items to guarantee authentic links/dates
     const headlineSentiments: HeadlineSentiment[] = headlines.map((orig, idx) => {
       const matched =
         aiHeadlinesRaw.find((h) => h.index === idx) ||
@@ -650,28 +905,51 @@ Return ONLY a valid JSON object with this exact schema:
           ? normalizePolarity(matched.sentiment)
           : fallbackItem.sentiment,
         impactReason:
-          matched && typeof matched.impactReason === "string" && matched.impactReason.trim()
+          matched &&
+          typeof matched.impactReason === "string" &&
+          matched.impactReason.trim()
             ? matched.impactReason.trim()
             : fallbackItem.impactReason,
       };
     });
 
-    const futureProofScore =
-      typeof parsed.futureProofScore === "number"
-        ? clamp(parsed.futureProofScore, 0, 100)
-        : fallback.futureProofScore;
+    const futureProofPillars: FutureProofPillars = {
+      secularDemandScore:
+        typeof parsed.secularDemandScore === "number"
+          ? clamp(parsed.secularDemandScore, 0, 100)
+          : fallback.futureProofPillars.secularDemandScore,
+      competitiveMoatScore:
+        typeof parsed.competitiveMoatScore === "number"
+          ? clamp(parsed.competitiveMoatScore, 0, 100)
+          : fallback.futureProofPillars.competitiveMoatScore,
+      disruptionResilienceScore:
+        typeof parsed.disruptionResilienceScore === "number"
+          ? clamp(parsed.disruptionResilienceScore, 0, 100)
+          : fallback.futureProofPillars.disruptionResilienceScore,
+      regulatoryHealthScore:
+        typeof parsed.regulatoryHealthScore === "number"
+          ? clamp(parsed.regulatoryHealthScore, 0, 100)
+          : fallback.futureProofPillars.regulatoryHealthScore,
+    };
+
+    // Deterministic TypeScript weighted average of the 4 pillars
+    const futureProofScore = computeFutureProofFromPillars(futureProofPillars);
 
     const tailwinds =
       Array.isArray(parsed.tailwinds) && parsed.tailwinds.length > 0
         ? parsed.tailwinds
-            .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+            .filter(
+              (t): t is string => typeof t === "string" && t.trim().length > 0
+            )
             .slice(0, 3)
         : fallback.tailwinds;
 
     const risks =
       Array.isArray(parsed.risks) && parsed.risks.length > 0
         ? parsed.risks
-            .filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+            .filter(
+              (r): r is string => typeof r === "string" && r.trim().length > 0
+            )
             .slice(0, 3)
         : fallback.risks;
 
@@ -681,6 +959,11 @@ Return ONLY a valid JSON object with this exact schema:
     while (risks.length < 3 && fallback.risks[risks.length]) {
       risks.push(fallback.risks[risks.length]);
     }
+
+    const sentimentScore =
+      typeof parsed.sentimentScore === "number"
+        ? clamp(parsed.sentimentScore, -100, 100)
+        : computeWeightedSentimentScore(headlineSentiments, headlines);
 
     const analysis: AiAnalysisOutput = {
       marketBias: normalizeMarketBias(parsed.marketBias),
@@ -692,15 +975,10 @@ Return ONLY a valid JSON object with this exact schema:
         typeof parsed.fundamentalScore === "number"
           ? clamp(parsed.fundamentalScore, 0, 100)
           : deterministicScore,
-      sentimentScore:
-        typeof parsed.sentimentScore === "number"
-          ? clamp(parsed.sentimentScore, -100, 100)
-          : fallback.sentimentScore,
+      sentimentScore,
       futureProofScore,
-      futureProofVerdict: normalizeFutureProofVerdict(
-        parsed.futureProofVerdict,
-        futureProofScore
-      ),
+      futureProofVerdict: normalizeFutureProofVerdict(futureProofScore),
+      futureProofPillars,
       headlineSentiments,
       executiveSummary:
         typeof parsed.executiveSummary === "string" &&
@@ -718,7 +996,8 @@ Return ONLY a valid JSON object with this exact schema:
       analysis: buildDeterministicFallback(
         fundamentals,
         headlines,
-        deterministicScore
+        deterministicScore,
+        sectorProfile
       ),
       analysisMode: "DETERMINISTIC_FALLBACK",
     };

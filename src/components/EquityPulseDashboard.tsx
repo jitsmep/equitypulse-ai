@@ -1,31 +1,30 @@
 "use client";
 
-import { useCallback, useEffect, useState, FormEvent } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
-  Activity,
   AlertTriangle,
-  ArrowRight,
-  Bookmark,
+  ArrowUpRight,
   LineChart,
-  Search,
   ShieldCheck,
   Sparkles,
-  X,
 } from "lucide-react";
 import type { EquityAnalysisResult, WatchlistEntry } from "@/types/analysis";
+import { TopNavbar } from "./TopNavbar";
+import { WatchlistDrawer } from "./WatchlistDrawer";
 import { DashboardSkeleton } from "./DashboardSkeleton";
 import { HeroVerdictBanner } from "./HeroVerdictBanner";
 import { FundamentalGrid } from "./FundamentalGrid";
 import { SecularDemandPanel } from "./SecularDemandPanel";
 import { NewsSentimentFeed } from "./NewsSentimentFeed";
+import { FormulaAuditModal } from "./FormulaAuditModal";
 
 const QUICK_TICKERS = [
-  { ticker: "TCS.NS", label: "TCS (NSE)" },
-  { ticker: "RELIANCE.NS", label: "Reliance (NSE)" },
-  { ticker: "NVDA", label: "NVIDIA" },
-  { ticker: "MSFT", label: "Microsoft" },
-  { ticker: "AAPL", label: "Apple" },
-  { ticker: "HDFCBANK.NS", label: "HDFC Bank (NSE)" },
+  { ticker: "TCS.NS", label: "TCS", exchange: "NSE" },
+  { ticker: "RELIANCE.NS", label: "Reliance", exchange: "NSE" },
+  { ticker: "NVDA", label: "NVIDIA", exchange: "NASDAQ" },
+  { ticker: "MSFT", label: "Microsoft", exchange: "NASDAQ" },
+  { ticker: "AAPL", label: "Apple", exchange: "NASDAQ" },
+  { ticker: "HDFCBANK.NS", label: "HDFC Bank", exchange: "NSE" },
 ];
 
 const LOCAL_WATCHLIST_KEY = "equitypulse_watchlist_v1";
@@ -39,6 +38,8 @@ export function EquityPulseDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [watchlist, setWatchlist] = useState<WatchlistEntry[]>([]);
   const [dbWatchlistAvailable, setDbWatchlistAvailable] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
 
   // Load watchlist on mount (DB first, fallback to localStorage)
   useEffect(() => {
@@ -130,9 +131,21 @@ export function EquityPulseDashboard() {
     []
   );
 
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    runAnalysis(query, false);
+  const removeWatchlistTicker = async (ticker: string) => {
+    const updated = watchlist.filter((w) => w.ticker !== ticker);
+    setWatchlist(updated);
+
+    if (dbWatchlistAvailable) {
+      await fetch(`/api/watchlist?ticker=${encodeURIComponent(ticker)}`, {
+        method: "DELETE",
+      }).catch(() => null);
+    } else {
+      try {
+        localStorage.setItem(LOCAL_WATCHLIST_KEY, JSON.stringify(updated));
+      } catch {
+        // Ignore
+      }
+    }
   };
 
   const isWatchlisted = Boolean(
@@ -143,21 +156,7 @@ export function EquityPulseDashboard() {
     if (!analysis) return;
 
     if (isWatchlisted) {
-      const updated = watchlist.filter((w) => w.ticker !== analysis.ticker);
-      setWatchlist(updated);
-
-      if (dbWatchlistAvailable) {
-        await fetch(
-          `/api/watchlist?ticker=${encodeURIComponent(analysis.ticker)}`,
-          { method: "DELETE" }
-        ).catch(() => null);
-      } else {
-        try {
-          localStorage.setItem(LOCAL_WATCHLIST_KEY, JSON.stringify(updated));
-        } catch {
-          // Ignore
-        }
-      }
+      await removeWatchlistTicker(analysis.ticker);
       return;
     }
 
@@ -209,139 +208,72 @@ export function EquityPulseDashboard() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#0B0F19]">
-      {/* Sticky Top Institutional Navbar & Search */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#0B0F19]/90 backdrop-blur-md">
-        <div className="mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:px-8">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            {/* Brand */}
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-                  <Activity className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-lg font-bold tracking-tight text-white">
-                      EquityPulse
-                    </span>
-                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
-                      AI
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Fundamental & News-Sentiment Market Bias Analyzer
-                  </p>
-                </div>
-              </div>
-            </div>
+    <div className="flex min-h-screen flex-col bg-[#F8F9FA] text-[#0F172A] transition-colors duration-300 dark:bg-[#09090B] dark:text-zinc-100">
+      <TopNavbar
+        query={query}
+        loading={loading}
+        watchlist={watchlist}
+        onQueryChange={setQuery}
+        onSelectTicker={(ticker) => runAnalysis(ticker, false)}
+        onOpenWatchlist={() => setDrawerOpen(true)}
+        onResetHome={() => {
+          setAnalysis(null);
+          setActiveTicker(null);
+          setError(null);
+          setQuery("");
+        }}
+      />
 
-            {/* Search Input */}
-            <form
-              onSubmit={handleSubmit}
-              className="flex w-full max-w-xl items-center gap-2"
-            >
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Enter ticker (e.g., NVDA, AAPL, TCS.NS, RELIANCE.NS)..."
-                  aria-label="Stock ticker symbol"
-                  className="w-full rounded-xl border border-slate-700/90 bg-slate-900/90 py-2.5 pl-10 pr-9 font-mono text-sm text-white placeholder:font-sans placeholder:text-slate-500 focus:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
-                />
-                {query && (
-                  <button
-                    type="button"
-                    onClick={() => setQuery("")}
-                    aria-label="Clear search"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-500 hover:text-slate-300"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
+      <WatchlistDrawer
+        open={drawerOpen}
+        items={watchlist}
+        activeTicker={activeTicker}
+        onClose={() => setDrawerOpen(false)}
+        onSelectTicker={(ticker) => runAnalysis(ticker, false)}
+        onRemoveTicker={removeWatchlistTicker}
+      />
 
+      {/* Quick Ticker Strip */}
+      <div className="no-print border-b border-slate-200/70 bg-white/60 backdrop-blur-sm dark:border-white/5 dark:bg-[#09090B]/60">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-2 px-4 py-2.5 sm:px-6 lg:px-8">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
+            Quick Tickers
+          </span>
+          {QUICK_TICKERS.map((chip) => {
+            const isSelected = activeTicker === chip.ticker;
+            return (
               <button
-                type="submit"
-                disabled={loading || !query.trim()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+                key={chip.ticker}
+                type="button"
+                onClick={() => runAnalysis(chip.ticker, false)}
+                disabled={loading}
+                className={`rounded-full border px-3 py-1 font-mono text-xs transition ${
+                  isSelected
+                    ? "border-emerald-600/40 bg-emerald-50 font-semibold text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300"
+                    : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-[#0F172A] dark:border-white/10 dark:bg-[#121215] dark:text-zinc-400 dark:hover:border-white/20 dark:hover:text-zinc-200"
+                }`}
               >
-                <span>Analyze</span>
-                <ArrowRight className="h-4 w-4" />
+                {chip.ticker}
               </button>
-            </form>
-          </div>
-
-          {/* Quick Ticker Chips + Watchlist Strip */}
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-              Quick Tickers:
-            </span>
-            {QUICK_TICKERS.map((chip) => {
-              const isSelected = activeTicker === chip.ticker;
-              return (
-                <button
-                  key={chip.ticker}
-                  type="button"
-                  onClick={() => runAnalysis(chip.ticker, false)}
-                  disabled={loading}
-                  className={`rounded-full border px-3 py-1 font-mono text-xs transition ${
-                    isSelected
-                      ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
-                      : "border-slate-800 bg-slate-900/80 text-slate-300 hover:border-slate-700 hover:text-white"
-                  }`}
-                >
-                  {chip.ticker}
-                </button>
-              );
-            })}
-
-            {watchlist.length > 0 && (
-              <>
-                <span className="ml-2 hidden text-slate-700 sm:inline">|</span>
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-sky-400">
-                  <Bookmark className="h-3 w-3" />
-                  Watchlist:
-                </span>
-                {watchlist.slice(0, 6).map((item) => (
-                  <button
-                    key={item.ticker}
-                    type="button"
-                    onClick={() => runAnalysis(item.ticker, false)}
-                    disabled={loading}
-                    className={`rounded-full border px-2.5 py-0.5 font-mono text-xs transition ${
-                      activeTicker === item.ticker
-                        ? "border-sky-500/50 bg-sky-500/15 text-sky-300"
-                        : "border-sky-500/20 bg-sky-500/5 text-sky-300/80 hover:border-sky-500/40 hover:text-sky-200"
-                    }`}
-                  >
-                    {item.ticker}
-                  </button>
-                ))}
-              </>
-            )}
-          </div>
+            );
+          })}
         </div>
-      </header>
+      </div>
 
       {/* Main Content */}
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-7 sm:px-6 lg:px-8">
         {loading && <DashboardSkeleton />}
 
         {!loading && error && (
-          <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 text-rose-200">
+          <div className="animate-fade-up rounded-2xl border border-red-200 bg-red-50/80 p-6 text-red-900 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
             <div className="flex items-start gap-3">
-              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-600 dark:text-rose-400" />
               <div className="space-y-1">
-                <h2 className="text-sm font-semibold text-rose-100">
+                <h2 className="font-display text-sm font-bold">
                   Analysis Request Could Not Complete
                 </h2>
-                <p className="text-xs leading-relaxed text-rose-200/90">
-                  {error}
-                </p>
-                <p className="pt-1 text-[11px] text-rose-300/75">
+                <p className="text-xs leading-relaxed opacity-90">{error}</p>
+                <p className="pt-1 text-[11px] opacity-75">
                   Tip: Use <span className="font-mono">.NS</span> for Indian NSE
                   tickers (e.g., <span className="font-mono">TCS.NS</span>,{" "}
                   <span className="font-mono">RELIANCE.NS</span>) and standard
@@ -355,19 +287,45 @@ export function EquityPulseDashboard() {
         )}
 
         {!loading && !error && analysis && (
-          <div className="space-y-6">
+          <div className="space-y-8">
+            {/* Institutional Print Header (visible only in PDF export) */}
+            <div className="print-only border-b-2 border-slate-900 pb-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-widest text-emerald-700">
+                    EquityPulse AI • Institutional Research Brief
+                  </div>
+                  <h1 className="mt-1 font-display text-2xl font-bold text-slate-900">
+                    {analysis.companyName} ({analysis.ticker})
+                  </h1>
+                </div>
+                <div className="text-right font-mono text-xs text-slate-600">
+                  <div>
+                    Generated:{" "}
+                    {new Date(analysis.analyzedAt).toLocaleString()}
+                  </div>
+                  <div>Benchmark: {analysis.sectorBenchmarkLabel}</div>
+                </div>
+              </div>
+            </div>
+
             <HeroVerdictBanner
               data={analysis}
               isRefreshing={isRefreshing}
               isWatchlisted={isWatchlisted}
               onRefresh={() => runAnalysis(analysis.ticker, true)}
               onToggleWatchlist={handleToggleWatchlist}
+              onOpenAudit={() => setAuditOpen(true)}
+              onExportPdf={() => window.print()}
             />
 
             <FundamentalGrid
               kpis={analysis.kpis}
               missingFields={analysis.missingFields}
               fundamentalScore={analysis.fundamentalScore}
+              sectorBenchmarkLabel={analysis.sectorBenchmarkLabel}
+              verifiedMetricsCount={analysis.verifiedMetricsCount}
+              totalMetricsCount={analysis.totalMetricsCount}
             />
 
             <SecularDemandPanel data={analysis} />
@@ -376,24 +334,37 @@ export function EquityPulseDashboard() {
               headlines={analysis.headlineSentiments}
               sentimentScore={analysis.sentimentScore}
             />
+
+            <FormulaAuditModal
+              open={auditOpen}
+              data={analysis}
+              onClose={() => setAuditOpen(false)}
+            />
           </div>
         )}
 
         {!loading && !error && !analysis && (
-          <div className="rounded-2xl border border-slate-800/90 bg-gradient-to-b from-slate-900/80 to-slate-950/90 p-8 sm:p-12">
-            <div className="mx-auto max-w-3xl text-center">
-              <div className="mx-auto mb-4 inline-flex items-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300">
+          <div className="animate-fade-up card-editorial relative overflow-hidden rounded-3xl p-8 sm:p-12">
+            {/* Subtle ambient spotlight */}
+            <div className="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-emerald-500/10 blur-3xl dark:bg-emerald-500/15" />
+
+            <div className="relative mx-auto max-w-3xl text-center">
+              <div className="mx-auto mb-4 inline-flex items-center gap-2 rounded-full border border-emerald-600/20 bg-emerald-50 px-3.5 py-1 text-xs font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
                 <Sparkles className="h-3.5 w-3.5" />
                 Hybrid Quantitative + Gemini AI Research Engine
               </div>
 
-              <h1 className="text-3xl font-bold tracking-tight text-white sm:text-4xl">
+              <h1 className="font-display text-3xl font-extrabold text-[#0F172A] sm:text-4xl dark:text-white">
                 Institutional Market Bias & Secular Demand Intelligence
               </h1>
-              <p className="mt-3 text-sm leading-relaxed text-slate-400 sm:text-base">
-                Search any US or Indian NSE stock symbol to evaluate Buy-Side vs.
-                Sell-Side institutional bias, balance-sheet health, live Google
-                News polarity, and a 0–100 Future-Proof Demand Rating.
+              <p className="mt-3 text-sm leading-relaxed text-slate-600 sm:text-base dark:text-zinc-400">
+                Enter any US or Indian NSE ticker—or press{" "}
+                <kbd className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-700 dark:border-white/10 dark:bg-zinc-800 dark:text-zinc-300">
+                  ⌘K
+                </kbd>
+                —to evaluate Buy-Side vs. Sell-Side bias, balance-sheet health,
+                live Google News polarity, and a 0–100 Future-Proof Demand
+                rating.
               </p>
 
               <div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -402,17 +373,25 @@ export function EquityPulseDashboard() {
                     key={item.ticker}
                     type="button"
                     onClick={() => runAnalysis(item.ticker, false)}
-                    className="group flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/70 p-4 text-left transition hover:border-emerald-500/40 hover:bg-slate-900"
+                    className="group flex items-center justify-between rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-emerald-600/40 hover:bg-white hover:shadow-md dark:border-white/10 dark:bg-zinc-900/60 dark:hover:border-emerald-500/40 dark:hover:bg-zinc-900"
                   >
                     <div>
-                      <div className="font-mono text-sm font-bold text-white group-hover:text-emerald-300">
-                        {item.ticker}
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-sm font-bold text-[#0F172A] group-hover:text-emerald-700 dark:text-zinc-100 dark:group-hover:text-emerald-400">
+                          {item.ticker}
+                        </span>
+                        <span className="rounded bg-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 dark:bg-zinc-800 dark:text-zinc-400">
+                          {item.exchange}
+                        </span>
                       </div>
-                      <div className="mt-0.5 text-xs text-slate-400">
+                      <div className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
                         {item.label}
                       </div>
                     </div>
-                    <LineChart className="h-4 w-4 text-slate-500 transition group-hover:text-emerald-400" />
+                    <div className="flex items-center gap-1 text-slate-400 transition group-hover:text-emerald-600 dark:text-zinc-500 dark:group-hover:text-emerald-400">
+                      <LineChart className="h-4 w-4" />
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </div>
                   </button>
                 ))}
               </div>
@@ -422,12 +401,12 @@ export function EquityPulseDashboard() {
       </main>
 
       {/* Educational Disclaimer Footer */}
-      <footer className="border-t border-slate-800/80 bg-slate-950/70">
-        <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-5 text-xs text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+      <footer className="border-t border-slate-200/80 bg-white/70 dark:border-white/10 dark:bg-[#09090B]">
+        <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-5 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8 dark:text-zinc-500">
           <div className="flex items-start gap-2 sm:items-center">
-            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-slate-500 sm:mt-0" />
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-slate-400 sm:mt-0 dark:text-zinc-500" />
             <span>
-              <strong className="font-medium text-slate-300">
+              <strong className="font-semibold text-slate-700 dark:text-zinc-300">
                 Educational Disclaimer:
               </strong>{" "}
               EquityPulse AI is an academic decision-support & NLP analytics
@@ -435,8 +414,8 @@ export function EquityPulseDashboard() {
               advice.
             </span>
           </div>
-          <span className="font-mono text-[11px] text-slate-500">
-            Data: Yahoo Finance • Google News RSS • Gemini AI
+          <span className="font-mono text-[11px]">
+            Yahoo Finance • Google News RSS • Gemini AI
           </span>
         </div>
       </footer>

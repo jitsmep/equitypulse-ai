@@ -12,6 +12,7 @@ import {
 } from "@/lib/analytics";
 import type {
   EquityAnalysisResult,
+  FutureProofPillars,
   FutureProofVerdict,
   HeadlineSentiment,
   MarketBias,
@@ -44,8 +45,11 @@ async function analyzeTicker(
           fiftyTwoWeekHigh: number | null;
           fiftyTwoWeekLow: number | null;
           analystTargetPrice: number | null;
+          profitMargin: number | null;
+          priceToBook: number | null;
           missingFields: string[];
           analysisMode: "AI_HYBRID" | "DETERMINISTIC_FALLBACK";
+          futureProofPillars: FutureProofPillars;
         }>;
 
         const reconstructedFundamentals: NormalizedFundamentals = {
@@ -66,6 +70,8 @@ async function analyzeTicker(
           revenueGrowth: cached.revenueGrowth,
           operatingMargin: cached.operatingMargin,
           freeCashFlow: cached.freeCashFlow,
+          profitMargin: snapshot.profitMargin ?? null,
+          priceToBook: snapshot.priceToBook ?? null,
           fiftyTwoWeekHigh: snapshot.fiftyTwoWeekHigh ?? null,
           fiftyTwoWeekLow: snapshot.fiftyTwoWeekLow ?? null,
           analystTargetPrice: snapshot.analystTargetPrice ?? null,
@@ -73,7 +79,21 @@ async function analyzeTicker(
           missingFields: snapshot.missingFields ?? [],
         };
 
-        const { kpis } = evaluateFundamentalKpis(reconstructedFundamentals);
+        const {
+          kpis,
+          sectorProfile,
+          sectorBenchmarkLabel,
+          verifiedMetricsCount,
+          totalMetricsCount,
+        } = evaluateFundamentalKpis(reconstructedFundamentals);
+
+        const futureProofPillars: FutureProofPillars =
+          snapshot.futureProofPillars ?? {
+            secularDemandScore: cached.futureProofScore,
+            competitiveMoatScore: cached.futureProofScore,
+            disruptionResilienceScore: cached.futureProofScore,
+            regulatoryHealthScore: cached.futureProofScore,
+          };
 
         return {
           ticker: cached.ticker,
@@ -85,6 +105,10 @@ async function analyzeTicker(
           marketCap: cached.marketCap,
           sector: cached.sector,
           industry: cached.industry,
+          sectorProfile,
+          sectorBenchmarkLabel,
+          verifiedMetricsCount,
+          totalMetricsCount,
           peRatio: cached.peRatio,
           forwardPe: cached.forwardPe,
           roe: cached.roe,
@@ -103,6 +127,7 @@ async function analyzeTicker(
           sentimentScore: cached.sentimentScore,
           futureProofScore: cached.futureProofScore,
           futureProofVerdict: cached.futureProofVerdict as FutureProofVerdict,
+          futureProofPillars,
           headlineSentiments:
             (cached.headlineSentiments as unknown as HeadlineSentiment[]) ?? [],
           executiveSummary: cached.executiveSummary,
@@ -122,19 +147,30 @@ async function analyzeTicker(
   // 2. Fetch live Yahoo Finance fundamentals
   const fundamentals = await fetchNormalizedFundamentals(ticker);
 
-  // 3. Fetch live Google News RSS headlines
+  // 3. Fetch live multi-query Google News RSS headlines
   const headlines = await fetchGoogleNewsHeadlines(
     fundamentals.companyName,
-    fundamentals.ticker
+    fundamentals.ticker,
+    fundamentals.sector,
+    fundamentals.industry
   );
 
-  // 4. Run deterministic KPI evaluation + Gemini hybrid AI analysis
-  const { kpis, deterministicScore } = evaluateFundamentalKpis(fundamentals);
+  // 4. Run sector-aware KPI evaluation + Gemini hybrid AI analysis
+  const {
+    kpis,
+    deterministicScore,
+    sectorProfile,
+    sectorBenchmarkLabel,
+    verifiedMetricsCount,
+    totalMetricsCount,
+  } = evaluateFundamentalKpis(fundamentals);
+
   const { analysis, analysisMode } = await runHybridAiAnalysis(
     fundamentals,
     headlines,
     kpis,
-    deterministicScore
+    deterministicScore,
+    sectorProfile
   );
 
   const now = new Date();
@@ -147,8 +183,11 @@ async function analyzeTicker(
         fiftyTwoWeekHigh: fundamentals.fiftyTwoWeekHigh,
         fiftyTwoWeekLow: fundamentals.fiftyTwoWeekLow,
         analystTargetPrice: fundamentals.analystTargetPrice,
+        profitMargin: fundamentals.profitMargin ?? null,
+        priceToBook: fundamentals.priceToBook ?? null,
         missingFields: fundamentals.missingFields,
         analysisMode,
+        futureProofPillars: analysis.futureProofPillars,
       };
 
       await prisma.analysisReport.upsert({
@@ -232,6 +271,10 @@ async function analyzeTicker(
     marketCap: fundamentals.marketCap,
     sector: fundamentals.sector,
     industry: fundamentals.industry,
+    sectorProfile,
+    sectorBenchmarkLabel,
+    verifiedMetricsCount,
+    totalMetricsCount,
     peRatio: fundamentals.peRatio,
     forwardPe: fundamentals.forwardPe,
     roe: fundamentals.roe,

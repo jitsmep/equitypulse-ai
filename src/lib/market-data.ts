@@ -21,7 +21,9 @@ const rssParser = new Parser<Record<string, unknown>, RssCustomItem>({
 
 export class TickerNotFoundError extends Error {
   constructor(ticker: string) {
-    super(`Could not retrieve market data for ticker "${ticker}". Please verify the symbol (e.g., AAPL, NVDA, RELIANCE.NS, TCS.NS).`);
+    super(
+      `Could not retrieve market data for ticker "${ticker}". Please verify the symbol (e.g., AAPL, NVDA, RELIANCE.NS, TCS.NS).`
+    );
     this.name = "TickerNotFoundError";
   }
 }
@@ -35,7 +37,10 @@ function toFiniteNumber(value: unknown): number | null {
 
 function cleanCompanyNameForSearch(name: string): string {
   const stripped = name
-    .replace(/\b(Limited|Ltd\.?|Inc\.?|Incorporated|Corporation|Corp\.?|PLC|N\.V\.|S\.A\.|Co\.?)\b/gi, "")
+    .replace(
+      /\b(Limited|Ltd\.?|Inc\.?|Incorporated|Corporation|Corp\.?|PLC|N\.V\.|S\.A\.|Co\.?)\b/gi,
+      ""
+    )
     .replace(/[,]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -52,6 +57,7 @@ export async function fetchNormalizedFundamentals(
     yahooFinance.quoteSummary(ticker, {
       modules: [
         "assetProfile",
+        "summaryProfile",
         "financialData",
         "defaultKeyStatistics",
         "summaryDetail",
@@ -70,6 +76,7 @@ export async function fetchNormalizedFundamentals(
 
   const priceObj = summary?.price;
   const assetProfile = summary?.assetProfile;
+  const summaryProfile = summary?.summaryProfile;
   const financialData = summary?.financialData;
   const keyStats = summary?.defaultKeyStatistics;
   const summaryDetail = summary?.summaryDetail;
@@ -109,15 +116,25 @@ export async function fetchNormalizedFundamentals(
   const revenueGrowth = toFiniteNumber(financialData?.revenueGrowth);
   const operatingMargin = toFiniteNumber(financialData?.operatingMargins);
   const freeCashFlow = toFiniteNumber(financialData?.freeCashflow);
+  const profitMargin =
+    toFiniteNumber(financialData?.profitMargins) ??
+    toFiniteNumber(keyStats?.profitMargins);
+  const priceToBook = toFiniteNumber(keyStats?.priceToBook);
 
   const missingFields: string[] = [];
   if (peRatio === null) missingFields.push("Trailing P/E");
-  if (forwardPe === null) missingFields.push("Forward P/E");
   if (roe === null) missingFields.push("ROE");
   if (debtToEquity === null) missingFields.push("Debt-to-Equity");
   if (revenueGrowth === null) missingFields.push("Revenue Growth");
   if (operatingMargin === null) missingFields.push("Operating Margin");
   if (freeCashFlow === null) missingFields.push("Free Cash Flow");
+
+  const sector = assetProfile?.sector ?? summaryProfile?.sector ?? null;
+  const industry = assetProfile?.industry ?? summaryProfile?.industry ?? null;
+  const businessSummary =
+    assetProfile?.longBusinessSummary ??
+    summaryProfile?.longBusinessSummary ??
+    null;
 
   return {
     ticker,
@@ -140,9 +157,9 @@ export async function fetchNormalizedFundamentals(
       toFiniteNumber(quote?.marketCap) ??
       toFiniteNumber(summaryDetail?.marketCap) ??
       toFiniteNumber(priceObj?.marketCap),
-    sector: assetProfile?.sector ?? null,
-    industry: assetProfile?.industry ?? null,
-    businessSummary: assetProfile?.longBusinessSummary ?? null,
+    sector,
+    industry,
+    businessSummary,
     peRatio,
     forwardPe,
     roe,
@@ -150,6 +167,8 @@ export async function fetchNormalizedFundamentals(
     revenueGrowth,
     operatingMargin,
     freeCashFlow,
+    profitMargin,
+    priceToBook,
     fiftyTwoWeekHigh:
       toFiniteNumber(quote?.fiftyTwoWeekHigh) ??
       toFiniteNumber(summaryDetail?.fiftyTwoWeekHigh),
@@ -189,45 +208,149 @@ function parseHeadlineTitleAndSource(
   };
 }
 
-export async function fetchGoogleNewsHeadlines(
-  companyName: string,
-  ticker: string
-): Promise<HeadlineItem[]> {
-  const searchName = cleanCompanyNameForSearch(companyName);
-  const queries = [
-    `${searchName} stock OR sector`,
-    `${ticker.replace(/\.(NS|BO)$/i, "")} stock`,
-  ];
+const SPAM_PATTERNS = [
+  /stocks to buy/i,
+  /penny stocks/i,
+  /multibagger/i,
+  /top \d+ stocks/i,
+  /best stocks to/i,
+  /stocks to watch/i,
+  /stocks in focus/i,
+  /stock picks for/i,
+];
 
-  for (const query of queries) {
-    const url = `https://news.google.com/rss/search?q=${encodeURIComponent(
-      query
-    )}&hl=en-IN&gl=IN&ceid=IN:en`;
+function isListicleSpam(title: string): boolean {
+  return SPAM_PATTERNS.some((pattern) => pattern.test(title));
+}
 
-    try {
-      const feed = await rssParser.parseURL(url);
-      const items = (feed.items ?? []).slice(0, 12);
-      if (items.length === 0) {
-        continue;
-      }
+function tokenizeTitle(title: string): Set<string> {
+  const words = title
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 2);
+  return new Set(words);
+}
 
-      return items.map((item) => {
-        const { title, source } = parseHeadlineTitleAndSource(
-          item.title ?? "Untitled Market Update",
-          item.source
-        );
-        return {
-          title,
-          source,
-          pubDate: item.isoDate || item.pubDate || new Date().toISOString(),
-          link: item.link || "https://news.google.com",
-          snippet: item.contentSnippet?.slice(0, 220),
-        };
-      });
-    } catch {
-      // Try next fallback query
+function isNearDuplicateTitle(
+  candidateTokens: Set<string>,
+  existingTokenSets: Set<string>[]
+): boolean {
+  if (candidateTokens.size === 0) return false;
+  for (const existing of existingTokenSets) {
+    let intersection = 0;
+    for (const token of candidateTokens) {
+      if (existing.has(token)) intersection += 1;
+    }
+    const union = candidateTokens.size + existing.size - intersection;
+    if (union > 0 && intersection / union >= 0.72) {
+      return true;
     }
   }
+  return false;
+}
 
-  return [];
+function computeAgeAndWeight(pubDateStr: string): {
+  ageHours: number;
+  recencyWeight: number;
+} {
+  const parsed = new Date(pubDateStr);
+  if (Number.isNaN(parsed.getTime())) {
+    return { ageHours: 168, recencyWeight: 1 };
+  }
+  const ageHours = Math.max(
+    1,
+    Math.round((Date.now() - parsed.getTime()) / (1000 * 60 * 60))
+  );
+  // Last 7 days (168 hours) carry 2x sentiment weight
+  const recencyWeight = ageHours <= 168 ? 2 : 1;
+  return { ageHours, recencyWeight };
+}
+
+async function fetchRssQuery(
+  query: string,
+  queryCategory: "COMPANY" | "SECTOR"
+): Promise<HeadlineItem[]> {
+  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(
+    query
+  )}&hl=en-IN&gl=IN&ceid=IN:en`;
+
+  try {
+    const feed = await rssParser.parseURL(url);
+    return (feed.items ?? []).slice(0, 14).map((item) => {
+      const { title, source } = parseHeadlineTitleAndSource(
+        item.title ?? "Untitled Market Update",
+        item.source
+      );
+      const pubDate = item.isoDate || item.pubDate || new Date().toISOString();
+      const { ageHours, recencyWeight } = computeAgeAndWeight(pubDate);
+
+      return {
+        title,
+        source,
+        pubDate,
+        link: item.link || "https://news.google.com",
+        snippet: item.contentSnippet?.slice(0, 220),
+        ageHours,
+        recencyWeight,
+        queryCategory,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchGoogleNewsHeadlines(
+  companyName: string,
+  ticker: string,
+  sector?: string | null,
+  industry?: string | null
+): Promise<HeadlineItem[]> {
+  const searchName = cleanCompanyNameForSearch(companyName);
+  const cleanTicker = ticker.replace(/\.(NS|BO)$/i, "");
+  const isIndian = /\.(NS|BO)$/i.test(ticker);
+  const region = isIndian ? "India" : "global";
+
+  const companyQuery = `"${searchName}" OR "${cleanTicker}" (earnings OR revenue OR profit OR expansion OR regulatory OR lawsuit)`;
+  const sectorAnchor = industry || sector || searchName;
+  const industryQuery = `"${sectorAnchor}" (demand OR growth OR disruption OR AI OR regulation) ${region}`;
+
+  const [companySettled, industrySettled] = await Promise.allSettled([
+    fetchRssQuery(companyQuery, "COMPANY"),
+    fetchRssQuery(industryQuery, "SECTOR"),
+  ]);
+
+  const companyItems =
+    companySettled.status === "fulfilled" ? companySettled.value : [];
+  const sectorItems =
+    industrySettled.status === "fulfilled" ? industrySettled.value : [];
+
+  // Fallback simple query if both targeted queries returned empty
+  let combined = [...companyItems, ...sectorItems];
+  if (combined.length === 0) {
+    combined = await fetchRssQuery(`${searchName} stock`, "COMPANY");
+  }
+
+  // Deduplicate, filter listicle spam, and prioritize recency + company-specific items
+  const accepted: HeadlineItem[] = [];
+  const seenTokenSets: Set<string>[] = [];
+
+  const sorted = combined.sort((a, b) => {
+    if (a.queryCategory !== b.queryCategory) {
+      return a.queryCategory === "COMPANY" ? -1 : 1;
+    }
+    return a.ageHours - b.ageHours;
+  });
+
+  for (const item of sorted) {
+    if (isListicleSpam(item.title)) continue;
+    const tokens = tokenizeTitle(item.title);
+    if (isNearDuplicateTitle(tokens, seenTokenSets)) continue;
+    seenTokenSets.push(tokens);
+    accepted.push(item);
+    if (accepted.length >= 15) break;
+  }
+
+  return accepted;
 }

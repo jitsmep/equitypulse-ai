@@ -9,12 +9,28 @@ export type HeadlinePolarity = "BULLISH" | "BEARISH" | "NEUTRAL";
 
 export type MetricHealthStatus = "HEALTHY" | "MODERATE" | "WEAK" | "UNAVAILABLE";
 
+export type SectorProfile =
+  | "FINANCIAL_SERVICES"
+  | "TECHNOLOGY"
+  | "CAPITAL_INTENSIVE"
+  | "GENERAL";
+
+export interface FutureProofPillars {
+  secularDemandScore: number;
+  competitiveMoatScore: number;
+  disruptionResilienceScore: number;
+  regulatoryHealthScore: number;
+}
+
 export interface HeadlineItem {
   title: string;
   source: string;
   pubDate: string;
   link: string;
   snippet?: string;
+  ageHours: number;
+  recencyWeight: number;
+  queryCategory: "COMPANY" | "SECTOR";
 }
 
 export interface HeadlineSentiment {
@@ -39,11 +55,13 @@ export interface NormalizedFundamentals {
   businessSummary: string | null;
   peRatio: number | null;
   forwardPe: number | null;
-  roe: number | null; // Decimal, e.g., 0.25 = 25%
-  debtToEquity: number | null; // Ratio, e.g., 0.45 = 0.45x (normalized from Yahoo's % if needed)
-  revenueGrowth: number | null; // Decimal, e.g., 0.18 = 18%
-  operatingMargin: number | null; // Decimal, e.g., 0.30 = 30%
-  freeCashFlow: number | null; // Absolute currency amount
+  roe: number | null;
+  debtToEquity: number | null;
+  revenueGrowth: number | null;
+  operatingMargin: number | null;
+  freeCashFlow: number | null;
+  profitMargin?: number | null;
+  priceToBook?: number | null;
   fiftyTwoWeekHigh: number | null;
   fiftyTwoWeekLow: number | null;
   analystTargetPrice: number | null;
@@ -64,6 +82,9 @@ export interface FundamentalKpiEvaluation {
   rawValue: number | null;
   status: MetricHealthStatus;
   benchmarkNote: string;
+  baseWeight?: number;
+  appliedWeight?: number;
+  metricScore?: number | null;
 }
 
 export interface AiAnalysisOutput {
@@ -73,6 +94,7 @@ export interface AiAnalysisOutput {
   sentimentScore: number;
   futureProofScore: number;
   futureProofVerdict: FutureProofVerdict;
+  futureProofPillars: FutureProofPillars;
   headlineSentiments: HeadlineSentiment[];
   executiveSummary: string;
   tailwinds: string[];
@@ -89,6 +111,10 @@ export interface EquityAnalysisResult extends AiAnalysisOutput {
   marketCap: number | null;
   sector: string | null;
   industry: string | null;
+  sectorProfile: SectorProfile;
+  sectorBenchmarkLabel: string;
+  verifiedMetricsCount: number;
+  totalMetricsCount: number;
   peRatio: number | null;
   forwardPe: number | null;
   roe: number | null;
